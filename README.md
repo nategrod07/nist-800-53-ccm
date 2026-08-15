@@ -1,0 +1,221 @@
+# NIST 800-53 Continuous Control Monitor (CCM)
+
+A continuous control monitor that assesses a macOS host against a scoped
+subset of NIST SP 800-53 Rev. 5 controls and produces audit-ready Markdown
+evidence: an SSP-style control summary and an auto-generated POA&M for
+anything that isn't passing.
+
+It's a hand-built, much smaller version of what tools like Vanta, Drata, or
+Hyperproof do commercially: real evidence collection against a real
+system, not a mock.
+
+**What this is not:** a full compliance program. It checks ~16 controls
+against one host, using host-level heuristics where a real audit would use
+organizational policy, MDM data, and interviews. Read [Limitations](#limitations)
+before treating any FAIL as a finding you'd bring to an actual auditor.
+
+## How it works
+
+```
+catalog/controls.yaml  →  ccm.catalog.load_catalog()
+                                  │
+                                  ▼
+                    ccm.engine.AssessmentEngine
+                    (resolves each control's collector,
+                     runs it, catches failures safely)
+                                  │
+                                  ▼
+                  ccm/collectors/*.py  (one module per
+                  control family, the only code that
+                  actually touches the system)
+                                  │
+                                  ▼
+                    list[ControlResult]  (ccm.models)
+                                  │
+                  ┌───────────────┴───────────────┐
+                  ▼                                ▼
+          ccm.persistence                    ccm.report
+          (save/load JSON)              (render SSP + POA&M Markdown)
+```
+
+- **`catalog/controls.yaml`**: the control catalog. Each entry has a NIST
+  control ID, family, a plain-English description of what it requires, and
+  a dotted path to the Python function that checks it.
+- **`ccm/collectors/`**: one module per control family (`access_control.py`,
+  `audit_accountability.py`, `configuration_mgmt.py`, `identification_auth.py`,
+  `system_comm_protection.py`). Each collector shells out to a real macOS
+  tool (`fdesetup`, `pwpolicy`, `csrutil`, `dscl`, `socketfilterfw`, …) and
+  returns one or more **assessment objectives**: individual pieces of
+  evidence, not just one boolean per control.
+- **`ccm/engine.py`**: runs the catalog against the collectors. A single
+  collector raising an exception is caught and recorded as unavailable
+  evidence for that one control; it doesn't take down the rest of the run.
+- **`ccm/report.py`**: turns a run into two Markdown documents, because
+  an SSP and a POA&M are genuinely different artifacts in a real
+  assessment package, not two views of the same file.
+
+### Why controls have multiple objectives instead of one pass/fail
+
+Real NIST SP 800-53A assessment procedures grade a control against multiple
+"determination statements," not a single boolean. This project models that
+directly: `ControlResult.status` rolls up from a list of
+`AssessmentObjective` results:
+
+| Objectives | Rolled-up status |
+|---|---|
+| all PASS | **PASS** |
+| all FAIL | **FAIL** |
+| all NOT_COLLECTED | **NOT_COLLECTED** |
+| any mix of the above | **PARTIAL** |
+
+A control where one check passes and another fails is `PARTIAL`, full
+stop. That distinction survives instead of getting collapsed into a
+single misleading pass or fail.
+
+### `NOT_COLLECTED` is not the same thing as `FAIL`
+
+Some checks need root (`AC-17`, `AU-8`, parts of `AC-7`/`IA-5`), and some
+expected evidence files may not exist on every macOS version. When a
+collector can't get a reliable answer, it reports `NOT_COLLECTED` with the
+reason, never a guessed pass or fail. Conflating "couldn't check" with
+"checked and failed" is exactly the kind of error that makes automated
+compliance evidence untrustworthy, so the data model won't allow it.
+
+### IA-11 is intentionally incomplete
+
+Standalone macOS has no native multi-factor authentication for local
+login. `IA-11` (Re-authentication) always includes an objective that stays
+`NOT_COLLECTED`, labeled "MFA enforcement policy is documented," because
+that evidence actually requires an MDM or directory-service policy this
+tool has no visibility into. This means `IA-11` can never show a clean
+`PASS` from automation alone. That's intentional: a control that can't be
+fully automated should say so, not quietly pretend it was fully checked.
+
+## The catalog
+
+16 controls across 5 families, chosen because each maps to something
+concretely checkable on a standalone Mac:
+
+| ID | Family | Title |
+|---|---|---|
+| AC-2 | Access Control | Account Management |
+| AC-6 | Access Control | Least Privilege |
+| AC-7 | Access Control | Unsuccessful Logon Attempts |
+| AC-11 | Access Control | Session Lock |
+| AC-17 | Access Control | Remote Access |
+| AU-2 | Audit & Accountability | Event Logging |
+| AU-8 | Audit & Accountability | Time Stamps |
+| AU-9 | Audit & Accountability | Protection of Audit Information |
+| CM-6 | Configuration Management | Configuration Settings |
+| CM-7 | Configuration Management | Least Functionality |
+| CM-7(5) | Configuration Management | Least Functionality: Authorized Software |
+| IA-2 | Identification & Authentication | Identification and Authentication (Org. Users) |
+| IA-5 | Identification & Authentication | Authenticator Management |
+| IA-11 | Identification & Authentication | Re-authentication |
+| SC-7 | System & Communications Protection | Boundary Protection |
+| SC-28 | System & Communications Protection | Protection of Information at Rest |
+
+Full plain-English requirements and remediation guidance for each control
+are in [`catalog/controls.yaml`](catalog/controls.yaml).
+
+## Setup
+
+Requires macOS and Python 3.9+.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Usage
+
+Collect evidence and save it:
+
+```bash
+ccm assess
+```
+
+Generate an SSP-style report and a POA&M from that evidence. `ccm assess`
+prints the path it saved, or grab the newest one automatically:
+
+```bash
+ccm report --input "$(ls -t output/assessment-*.json | head -1)"
+```
+
+Or do both in one step (runs a fresh assessment if `--input` is omitted):
+
+```bash
+ccm report
+```
+
+Several checks (`AC-17`, `AU-8`, parts of `AC-7`/`IA-5`) need root to
+collect reliably. Without `sudo`, those show up as `NOT_COLLECTED` rather
+than a wrong answer. Point sudo at the venv's binary directly, since sudo
+resets `PATH` and won't otherwise find it:
+
+```bash
+sudo .venv/bin/ccm assess
+```
+
+### Sample output (illustrative excerpt)
+
+```markdown
+#### SC-28: Protection of Information at Rest (PASS)
+
+Data stored on the system's disk should be encrypted, so the loss or
+theft of the physical device doesn't expose its contents.
+
+| Objective | Status | Evidence |
+|---|---|---|
+| FileVault full-disk encryption is enabled | PASS | FileVault is On. |
+
+#### AC-7: Unsuccessful Logon Attempts (FAIL)
+
+| Objective | Status | Evidence |
+|---|---|---|
+| A maximum failed-login-attempts policy is configured | FAIL | No policyAttributeMaximumFailedAuthentications found; no lockout threshold is set. |
+```
+
+Generated evidence and reports land in `output/`, which is gitignored.
+A live run reflects the real security posture of whatever machine it's
+run on, and that shouldn't end up committed to a public repo by accident.
+
+## Testing
+
+```bash
+pytest
+```
+
+Tests never touch the real machine. `run_command` is mocked in every
+collector test, so results are identical on any machine (and in CI)
+regardless of that machine's actual configuration. `tests/test_engine.py`
+specifically verifies that a collector raising an exception degrades to a
+`NOT_COLLECTED` result instead of crashing the whole run.
+
+## Limitations
+
+- **One host, ~16 controls.** This is a scoped demonstration, not the
+  full NIST SP 800-53 catalog and not a multi-system environment.
+- **Heuristics, not policy.** Some checks (e.g. `AC-6`'s admin-count
+  threshold, `CM-7`'s port allow-list, `IA-2`'s generic-name list) encode
+  a reasonable default, not your organization's actual policy. Tune the
+  constants at the top of the relevant collector module.
+- **`AC-7`/`IA-5` will legitimately fail on most personal Macs.** Password
+  lockout and complexity policy come from `pwpolicy`, which is empty by
+  default outside of MDM management. That's an expected finding.
+- **Not a substitute for a real assessor.** This produces supporting
+  evidence for a System Security Plan, not a complete SSP, and the plain-
+  English control descriptions in the catalog are a restatement for this
+  project, not the authoritative NIST SP 800-53 text.
+
+## Possible next steps
+
+- A `ccm dashboard` command summarizing pass/fail by family in the terminal.
+- A second target (e.g. a Linux host over SSH) to prove the catalog/collector
+  split generalizes beyond macOS.
+- Historical trend tracking across multiple saved `assess` runs.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
