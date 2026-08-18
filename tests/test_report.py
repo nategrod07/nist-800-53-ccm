@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from ccm.drift import compare_runs
 from ccm.models import (
     AssessmentObjective,
     AssessmentRun,
@@ -10,7 +11,7 @@ from ccm.models import (
     ObjectiveStatus,
     RunMetadata,
 )
-from ccm.report import _control_sort_key, _escape_pipe, render_poam, render_ssp_report
+from ccm.report import _escape_pipe, render_drift_report, render_poam, render_ssp_report
 
 
 def _control(id_: str, family: str, title: str = "Test Title", remediation: str = "") -> Control:
@@ -35,23 +36,6 @@ def _run(results: list, ran_as_root: bool = False) -> AssessmentRun:
         ran_as_root=ran_as_root,
     )
     return AssessmentRun(metadata=metadata, results=results)
-
-
-# --- _control_sort_key ---------------------------------------------------
-
-
-def test_control_sort_key_orders_numerically_not_lexicographically():
-    ids = ["AC-11", "AC-2", "AC-6", "AC-17", "AC-7"]
-    assert sorted(ids, key=_control_sort_key) == ["AC-2", "AC-6", "AC-7", "AC-11", "AC-17"]
-
-
-def test_control_sort_key_orders_enhancement_after_base_control():
-    ids = ["CM-7(5)", "CM-7", "CM-6"]
-    assert sorted(ids, key=_control_sort_key) == ["CM-6", "CM-7", "CM-7(5)"]
-
-
-def test_control_sort_key_falls_back_for_unrecognized_id():
-    assert _control_sort_key("weird-id") == ("weird-id", 0, 0)
 
 
 # --- _escape_pipe ----------------------------------------------------------
@@ -186,3 +170,57 @@ def test_poam_falls_back_to_control_remediation_then_default_text():
 
     assert "control-level remediation" in poam
     assert "See control remediation guidance." in poam
+
+
+# --- render_drift_report -----------------------------------------------
+
+
+def _run_at(results: list, when: datetime) -> AssessmentRun:
+    metadata = RunMetadata(generated_at=when, hostname="test-host", os_version="macOS 0.0", ran_as_root=False)
+    return AssessmentRun(metadata=metadata, results=results)
+
+
+def test_drift_report_shows_regression():
+    control = _control("AC-2", "AC", "Account Management")
+    previous = _run_at([_result(control, _objective(ObjectiveStatus.PASS))], datetime(2026, 1, 1, tzinfo=timezone.utc))
+    current = _run_at([_result(control, _objective(ObjectiveStatus.FAIL))], datetime(2026, 1, 8, tzinfo=timezone.utc))
+
+    report = render_drift_report(previous, current, compare_runs(previous, current))
+
+    assert "## Regressed" in report
+    assert "AC-2: Account Management" in report
+    assert "| PASS | FAIL |" in report
+
+
+def test_drift_report_omits_empty_sections():
+    control = _control("AC-2", "AC")
+    previous = _run_at([_result(control, _objective(ObjectiveStatus.PASS))], datetime(2026, 1, 1, tzinfo=timezone.utc))
+    current = _run_at([_result(control, _objective(ObjectiveStatus.PASS))], datetime(2026, 1, 8, tzinfo=timezone.utc))
+
+    report = render_drift_report(previous, current, compare_runs(previous, current))
+
+    assert "## Regressed" not in report
+    assert "## Improved" not in report
+    assert "1 control(s) unchanged" in report
+
+
+def test_drift_report_shows_new_and_removed_controls():
+    kept = _control("AC-2", "AC")
+    removed = _control("AC-6", "AC", "Least Privilege")
+    added = _control("AC-7", "AC", "Unsuccessful Logon Attempts")
+
+    previous = _run_at(
+        [_result(kept, _objective(ObjectiveStatus.PASS)), _result(removed, _objective(ObjectiveStatus.PASS))],
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    current = _run_at(
+        [_result(kept, _objective(ObjectiveStatus.PASS)), _result(added, _objective(ObjectiveStatus.FAIL))],
+        datetime(2026, 1, 8, tzinfo=timezone.utc),
+    )
+
+    report = render_drift_report(previous, current, compare_runs(previous, current))
+
+    assert "## New controls" in report
+    assert "AC-7: Unsuccessful Logon Attempts" in report
+    assert "## Removed controls" in report
+    assert "AC-6: Least Privilege" in report

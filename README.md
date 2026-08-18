@@ -32,10 +32,17 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
                                   ▼
                     list[ControlResult]  (ccm.models)
                                   │
+                                  ▼
+                          ccm.persistence
+                (saves a timestamped JSON per run)
+                                  │
                   ┌───────────────┴───────────────┐
                   ▼                                ▼
-          ccm.persistence                    ccm.report
-          (save/load JSON)              (render SSP + POA&M Markdown)
+       ccm.report (this run alone)        ccm.drift.compare_runs
+     renders SSP + POA&M Markdown       (this run vs. the previous one)
+                                                    │
+                                                    ▼
+                                    ccm.report.render_drift_report
 ```
 
 - **`catalog/controls.yaml`**: the control catalog. Each entry has a NIST
@@ -50,9 +57,14 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
 - **`ccm/engine.py`**: runs the catalog against the collectors. A single
   collector raising an exception is caught and recorded as unavailable
   evidence for that one control; it doesn't take down the rest of the run.
-- **`ccm/report.py`**: turns a run into two Markdown documents, because
-  an SSP and a POA&M are genuinely different artifacts in a real
-  assessment package, not two views of the same file.
+- **`ccm/drift.py`**: compares two saved assessments control by control and
+  classifies each change (regressed, improved, evidence availability
+  changed, new, removed, unchanged). This is what `ccm history` runs on.
+- **`ccm/report.py`**: turns assessment data into Markdown: an SSP summary
+  and a POA&M from a single run, or a drift report from two. Three
+  documents rather than one combined file, because an SSP, a POA&M, and a
+  drift report are genuinely different artifacts in a real assessment
+  package, not different views of the same file.
 
 ### Why controls have multiple objectives instead of one pass/fail
 
@@ -80,6 +92,18 @@ collector can't get a reliable answer, it reports `NOT_COLLECTED` with the
 reason, never a guessed pass or fail. Conflating "couldn't check" with
 "checked and failed" is exactly the kind of error that makes automated
 compliance evidence untrustworthy, so the data model won't allow it.
+
+### Why `ccm history` exists
+
+`ccm assess` only ever describes one point in time. Two runs an hour
+apart and two runs a month apart look identical to it: a snapshot with no
+memory of what came before. `ccm history` is what makes this a
+*continuous* monitor instead of a one-off checklist: it loads the two
+most recent saved assessments, diffs them control by control, and
+classifies each one as regressed, improved, a change in evidence
+availability (something moved to or from `NOT_COLLECTED`), new, removed,
+or unchanged. A regression, a control that used to pass and quietly
+stopped, is the specific thing this whole feature exists to catch.
 
 ### IA-11 is intentionally incomplete
 
@@ -158,6 +182,17 @@ resets `PATH` and won't otherwise find it:
 sudo .venv/bin/ccm assess
 ```
 
+Compare the two most recent saved assessments to see what changed:
+
+```bash
+ccm history
+```
+
+This needs at least two saved assessment JSON files in `output/` to have
+anything to compare, and says so plainly rather than erroring if it
+doesn't. Run `ccm assess` again after some time has passed, or after
+fixing something a prior run flagged, to build up history worth diffing.
+
 ### Sample output (illustrative excerpt)
 
 ```markdown
@@ -175,6 +210,22 @@ theft of the physical device doesn't expose its contents.
 | Objective | Status | Evidence |
 |---|---|---|
 | A maximum failed-login-attempts policy is configured | FAIL | No policyAttributeMaximumFailedAuthentications found; no lockout threshold is set. |
+```
+
+And a drift report excerpt from `ccm history`, after fixing that AC-7 finding:
+
+```markdown
+## Regressed
+
+| Control | Previous | Current |
+|---|---|---|
+| SC-7: Boundary Protection | PASS | PARTIAL |
+
+## Improved
+
+| Control | Previous | Current |
+|---|---|---|
+| AC-7: Unsuccessful Logon Attempts | FAIL | PASS |
 ```
 
 Generated evidence and reports land in `output/`, which is gitignored.
@@ -214,7 +265,11 @@ specifically verifies that a collector raising an exception degrades to a
 - A `ccm dashboard` command summarizing pass/fail by family in the terminal.
 - A second target (e.g. a Linux host over SSH) to prove the catalog/collector
   split generalizes beyond macOS.
-- Historical trend tracking across multiple saved `assess` runs.
+- Scheduling `ccm assess` (launchd on macOS, or plain cron) so `ccm
+  history` has a steady stream of runs to diff instead of relying on
+  someone remembering to run it.
+- Alerting (Slack, email) when `ccm history` finds a regression, instead
+  of requiring someone to read the drift report.
 
 ## License
 

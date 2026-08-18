@@ -1,32 +1,23 @@
-"""Renders an AssessmentRun into audit-ready Markdown.
+"""Renders assessment data into audit-ready Markdown.
 
-Produces two separate documents rather than one combined file. That's how
+Produces separate documents rather than one combined file. That's how
 these exist as distinct artifacts in a control-assessment package:
 
 - An SSP-style control summary: every control, its status, and the
   evidence backing that status.
 - A POA&M (Plan of Action & Milestones): only the controls that didn't
   cleanly pass, with the specific failing objective and remediation guidance.
+- A drift report: what changed between two runs, the piece that makes
+  this a continuous monitor rather than a one-shot snapshot tool.
 """
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 
+from ccm.control_ids import control_sort_key
+from ccm.drift import ControlDrift, DriftKind
 from ccm.models import AssessmentRun, ControlResult, ControlStatus, ObjectiveStatus
-
-# Matches IDs like "AC-2" or "CM-7(5)" so controls can be sorted numerically
-# (AC-2, AC-6, AC-11) instead of lexicographically (AC-11, AC-2, AC-6).
-_CONTROL_ID_PATTERN = re.compile(r"^([A-Z]+)-(\d+)(?:\((\d+)\))?$")
-
-
-def _control_sort_key(control_id: str) -> tuple:
-    match = _CONTROL_ID_PATTERN.match(control_id)
-    if not match:
-        return (control_id, 0, 0)
-    family, number, enhancement = match.groups()
-    return (family, int(number), int(enhancement) if enhancement else 0)
 
 _STATUS_LABEL = {
     ControlStatus.PASS: "PASS",
@@ -76,7 +67,7 @@ def render_ssp_report(run: AssessmentRun) -> str:
         lines.append(f"### {family}: {family_name}")
         lines.append("")
         family_results = [r for r in run.results if r.control.family == family]
-        for result in sorted(family_results, key=lambda r: _control_sort_key(r.control.id)):
+        for result in sorted(family_results, key=lambda r: control_sort_key(r.control.id)):
             lines.extend(_control_detail(result))
 
     return "\n".join(lines).rstrip() + "\n"
@@ -106,7 +97,7 @@ def render_poam(run: AssessmentRun) -> str:
     lines.append("|---|---|---|---|---|---|---|")
 
     item_number = 0
-    for result in sorted(open_items, key=lambda r: _control_sort_key(r.control.id)):
+    for result in sorted(open_items, key=lambda r: control_sort_key(r.control.id)):
         for objective in result.objectives:
             if objective.status == ObjectiveStatus.PASS:
                 continue
@@ -130,6 +121,89 @@ def render_poam(run: AssessmentRun) -> str:
             )
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+_DRIFT_SECTION_TITLES = {
+    DriftKind.REGRESSED: "Regressed",
+    DriftKind.IMPROVED: "Improved",
+    DriftKind.EVIDENCE_CHANGED: "Evidence changed",
+    DriftKind.NEW: "New controls",
+    DriftKind.REMOVED: "Removed controls",
+}
+
+# Order controls how sections appear: what got worse matters most, so it
+# leads the report instead of being buried after the good news.
+_DRIFT_SECTION_ORDER = (
+    DriftKind.REGRESSED,
+    DriftKind.IMPROVED,
+    DriftKind.EVIDENCE_CHANGED,
+    DriftKind.NEW,
+    DriftKind.REMOVED,
+)
+
+
+def render_drift_report(previous: AssessmentRun, current: AssessmentRun, drifts: list[ControlDrift]) -> str:
+    lines: list[str] = []
+    lines.append("# Control Drift Report")
+    lines.append("")
+    lines.append(
+        f"**Comparing:** {previous.metadata.generated_at.strftime('%Y-%m-%d %H:%M UTC')} "
+        f"to {current.metadata.generated_at.strftime('%Y-%m-%d %H:%M UTC')}  "
+    )
+    lines.append(f"**Host:** {current.metadata.hostname} ({current.metadata.os_version})")
+    lines.append("")
+    lines.append(
+        "This report diffs two saved assessments control by control. A "
+        "regression means something that used to be compliant no longer is; "
+        "that's the difference between a one-shot scan and continuous "
+        "monitoring."
+    )
+    lines.append("")
+
+    lines.append("## Summary")
+    lines.append("")
+    lines.extend(_drift_summary_table(drifts))
+    lines.append("")
+
+    for kind in _DRIFT_SECTION_ORDER:
+        section_drifts = [d for d in drifts if d.kind == kind]
+        if not section_drifts:
+            continue
+        lines.append(f"## {_DRIFT_SECTION_TITLES[kind]}")
+        lines.append("")
+        lines.append("| Control | Previous | Current |")
+        lines.append("|---|---|---|")
+        for drift in sorted(section_drifts, key=lambda d: control_sort_key(d.control_id)):
+            lines.append(
+                f"| {drift.control_id}: {drift.title} "
+                f"| {_status_or_placeholder(drift.previous_status)} "
+                f"| {_status_or_placeholder(drift.current_status)} |"
+            )
+        lines.append("")
+
+    unchanged_count = sum(1 for d in drifts if d.kind == DriftKind.UNCHANGED)
+    lines.append(
+        f"{unchanged_count} control(s) unchanged between the two runs; see the summary table above."
+    )
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _drift_summary_table(drifts: list[ControlDrift]) -> list[str]:
+    counts = Counter(drift.kind for drift in drifts)
+    lines = [
+        "| Change | Count |",
+        "|---|---|",
+    ]
+    for kind in (*_DRIFT_SECTION_ORDER, DriftKind.UNCHANGED):
+        label = _DRIFT_SECTION_TITLES.get(kind, "Unchanged")
+        lines.append(f"| {label} | {counts.get(kind, 0)} |")
+    lines.append(f"| **Total** | **{len(drifts)}** |")
+    return lines
+
+
+def _status_or_placeholder(status: ControlStatus | None) -> str:
+    return _STATUS_LABEL[status] if status is not None else "n/a"
 
 
 def _metadata_lines(run: AssessmentRun) -> list[str]:

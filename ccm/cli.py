@@ -1,11 +1,14 @@
-"""Command-line entry point: `ccm assess` and `ccm report`.
+"""Command-line entry point: `ccm assess`, `ccm report`, and `ccm history`.
 
-Two subcommands, kept separate on purpose:
+Three subcommands, kept separate on purpose:
 - `assess` shells out to the system and collects fresh evidence.
 - `report` turns a saved assessment into Markdown, only re-collecting
   evidence if no saved run was given to work from. That matches how
   evidence collection actually works: you don't want report formatting to
   require re-running (possibly privileged) system checks.
+- `history` compares the two most recent saved assessments and reports
+  what changed. This is the piece that makes the tool continuous rather
+  than a one-off snapshot: `assess` alone never looks backward.
 """
 
 from __future__ import annotations
@@ -20,10 +23,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ccm.catalog import CatalogError, load_catalog
+from ccm.drift import ControlDrift, DriftKind, compare_runs
 from ccm.engine import AssessmentEngine
 from ccm.models import AssessmentRun, ControlStatus, RunMetadata
 from ccm.persistence import load_run, restrict_to_owner, save_run
-from ccm.report import render_poam, render_ssp_report
+from ccm.report import render_drift_report, render_poam, render_ssp_report
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent.parent / "catalog" / "controls.yaml"
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
@@ -37,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_assess(args)
     if args.command == "report":
         return _run_report(args)
+    if args.command == "history":
+        return _run_history(args)
 
     parser.print_help()
     return 1
@@ -69,6 +75,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     report_parser.add_argument(
         "--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="Directory to write the Markdown reports to."
+    )
+
+    history_parser = subparsers.add_parser(
+        "history", help="Compare the two most recent saved assessments and report what changed."
+    )
+    history_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory containing saved assessment JSON files, and where the drift report is written.",
     )
 
     return parser
@@ -108,6 +124,32 @@ def _run_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_history(args: argparse.Namespace) -> int:
+    assessment_files = sorted(args.output_dir.glob("assessment-*.json"))
+    if len(assessment_files) < 2:
+        print(
+            f"Need at least 2 saved assessments to compare; found {len(assessment_files)}. "
+            "Run `ccm assess` again later to build history."
+        )
+        return 0
+
+    previous_run = load_run(assessment_files[-2])
+    current_run = load_run(assessment_files[-1])
+    drifts = compare_runs(previous_run, current_run)
+
+    _print_drift_summary(previous_run, current_run, drifts)
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(args.output_dir, is_dir=True)
+    timestamp = current_run.metadata.generated_at.strftime("%Y%m%dT%H%M%SZ")
+    drift_path = args.output_dir / f"drift-{timestamp}.md"
+    drift_path.write_text(render_drift_report(previous_run, current_run, drifts))
+    restrict_to_owner(drift_path)
+
+    print(f"\nWrote {drift_path}")
+    return 0
+
+
 def _collect(catalog_path: Path) -> AssessmentRun:
     try:
         controls = load_catalog(catalog_path)
@@ -136,6 +178,22 @@ def _print_summary(run: AssessmentRun) -> None:
             "\nNote: not running as root, so some checks (AC-17, AU-8, and parts "
             "of AC-7/IA-5) may show NOT_COLLECTED. Re-run with sudo for full coverage."
         )
+
+
+def _print_drift_summary(previous: AssessmentRun, current: AssessmentRun, drifts: list[ControlDrift]) -> None:
+    counts = Counter(drift.kind for drift in drifts)
+    print(
+        f"Comparing {previous.metadata.generated_at.strftime('%Y-%m-%d %H:%M UTC')} "
+        f"to {current.metadata.generated_at.strftime('%Y-%m-%d %H:%M UTC')}:"
+    )
+    for kind in DriftKind:
+        print(f"  {kind.value:<17} {counts.get(kind, 0)}")
+
+    regressed = [drift for drift in drifts if drift.kind == DriftKind.REGRESSED]
+    if regressed:
+        print("\nRegressed:")
+        for drift in regressed:
+            print(f"  {drift.control_id}: {drift.previous_status.value} -> {drift.current_status.value}")
 
 
 if __name__ == "__main__":
