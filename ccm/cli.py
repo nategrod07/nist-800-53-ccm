@@ -1,6 +1,6 @@
-"""Command-line entry point: `ccm assess`, `ccm report`, and `ccm history`.
+"""Command-line entry point for `ccm`.
 
-Three subcommands, kept separate on purpose:
+Four subcommands, kept separate on purpose:
 - `assess` shells out to the system and collects fresh evidence.
 - `report` turns a saved assessment into Markdown, only re-collecting
   evidence if no saved run was given to work from. That matches how
@@ -9,6 +9,10 @@ Three subcommands, kept separate on purpose:
 - `history` compares the two most recent saved assessments and reports
   what changed. This is the piece that makes the tool continuous rather
   than a one-off snapshot: `assess` alone never looks backward.
+- `schedule` generates a launchd plist so `assess` can run on a cadence
+  instead of whenever someone remembers to trigger it. It only ever
+  writes into output/; installing the result into launchd is left as a
+  manual step (see ccm/schedule.py for why).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from ccm.engine import AssessmentEngine
 from ccm.models import AssessmentRun, ControlStatus, RunMetadata
 from ccm.persistence import load_run, restrict_to_owner, save_run
 from ccm.report import render_drift_report, render_poam, render_ssp_report
+from ccm.schedule import DEFAULT_LABEL, build_launchd_plist
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent.parent / "catalog" / "controls.yaml"
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
@@ -43,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_report(args)
     if args.command == "history":
         return _run_history(args)
+    if args.command == "schedule":
+        return _run_schedule(args)
 
     parser.print_help()
     return 1
@@ -85,6 +92,19 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_OUTPUT_DIR,
         help="Directory containing saved assessment JSON files, and where the drift report is written.",
+    )
+
+    schedule_parser = subparsers.add_parser(
+        "schedule", help="Generate a launchd plist to run `ccm assess` on a daily schedule."
+    )
+    schedule_parser.add_argument("--hour", type=int, default=9, help="Hour (0-23, local time) to run at. Default: 9.")
+    schedule_parser.add_argument("--minute", type=int, default=0, help="Minute (0-59) to run at. Default: 0.")
+    schedule_parser.add_argument("--label", default=DEFAULT_LABEL, help=f"launchd job label. Default: {DEFAULT_LABEL}.")
+    schedule_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory the scheduled job will write assessments to, and where the plist itself is written.",
     )
 
     return parser
@@ -147,6 +167,53 @@ def _run_history(args: argparse.Namespace) -> int:
     restrict_to_owner(drift_path)
 
     print(f"\nWrote {drift_path}")
+    return 0
+
+
+def _run_schedule(args: argparse.Namespace) -> int:
+    if not (0 <= args.hour <= 23) or not (0 <= args.minute <= 59):
+        print(f"error: --hour must be 0-23 and --minute must be 0-59 (got {args.hour}:{args.minute})", file=sys.stderr)
+        return 1
+
+    # Deliberately not .resolve()d: venv interpreters are often symlinks to
+    # a system Python, and resolving would follow that symlink out of the
+    # venv's bin/ directory, landing on a `ccm` that doesn't exist there.
+    ccm_binary = Path(sys.executable).parent / "ccm"
+    if not ccm_binary.is_file():
+        print(
+            f"warning: {ccm_binary} doesn't exist. The generated plist's "
+            "ProgramArguments path is likely wrong; fix it by hand before installing.",
+            file=sys.stderr,
+        )
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(args.output_dir, is_dir=True)
+
+    plist_bytes = build_launchd_plist(
+        label=args.label,
+        ccm_binary=ccm_binary,
+        output_dir=args.output_dir,
+        hour=args.hour,
+        minute=args.minute,
+    )
+    plist_path = args.output_dir / f"{args.label}.plist"
+    plist_path.write_bytes(plist_bytes)
+    restrict_to_owner(plist_path)
+
+    install_path = Path.home() / "Library" / "LaunchAgents" / f"{args.label}.plist"
+    print(f"Wrote a launchd schedule to {plist_path}")
+    print(f"\nAs written, this runs `ccm assess` daily at {args.hour:02d}:{args.minute:02d} local time.")
+    print(
+        "\nThis file only exists in this project's output/ so far. Loading it into "
+        "launchd is a standing change to your system, so it's left as a deliberate "
+        "step rather than something this command does on its own. Review the file, "
+        "then, to activate it:\n"
+    )
+    print(f"  cp {plist_path} {install_path}")
+    print(f"  launchctl load {install_path}")
+    print("\nTo remove it later:\n")
+    print(f"  launchctl unload {install_path}")
+    print(f"  rm {install_path}")
     return 0
 
 

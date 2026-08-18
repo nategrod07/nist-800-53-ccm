@@ -65,6 +65,8 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
   documents rather than one combined file, because an SSP, a POA&M, and a
   drift report are genuinely different artifacts in a real assessment
   package, not different views of the same file.
+- **`ccm/schedule.py`**: generates a launchd plist so `assess` runs on a
+  cadence instead of whenever someone remembers to trigger it.
 
 ### Why controls have multiple objectives instead of one pass/fail
 
@@ -193,6 +195,20 @@ anything to compare, and says so plainly rather than erroring if it
 doesn't. Run `ccm assess` again after some time has passed, or after
 fixing something a prior run flagged, to build up history worth diffing.
 
+Generate a schedule so that history builds itself:
+
+```bash
+ccm schedule --hour 9 --minute 0
+```
+
+This writes a launchd plist to `output/` configured to run `ccm assess`
+daily at the given time, with the correct absolute path to this venv's
+`ccm` binary already filled in. It does not install or activate anything
+on its own; loading a job into launchd is a standing change to your
+system, so `ccm schedule` prints the exact `cp` and `launchctl load`
+commands to review and run yourself, along with the matching
+`launchctl unload` to remove it later.
+
 ### Sample output (illustrative excerpt)
 
 ```markdown
@@ -265,9 +281,6 @@ specifically verifies that a collector raising an exception degrades to a
 - A `ccm dashboard` command summarizing pass/fail by family in the terminal.
 - A second target (e.g. a Linux host over SSH) to prove the catalog/collector
   split generalizes beyond macOS.
-- Scheduling `ccm assess` (launchd on macOS, or plain cron) so `ccm
-  history` has a steady stream of runs to diff instead of relying on
-  someone remembering to run it.
 - Alerting (Slack, email) when `ccm history` finds a regression, instead
   of requiring someone to read the drift report.
 
