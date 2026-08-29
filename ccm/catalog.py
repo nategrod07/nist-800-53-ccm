@@ -11,9 +11,10 @@ from pathlib import Path
 
 import yaml
 
-from ccm.models import Control
+from ccm.models import Control, PlatformImplementation
+from ccm.target import SUPPORTED_PLATFORMS
 
-REQUIRED_FIELDS = ("id", "family", "title", "description", "collector")
+REQUIRED_FIELDS = ("id", "family", "title", "description", "platforms")
 
 
 class CatalogError(ValueError):
@@ -24,8 +25,10 @@ def load_catalog(path: str | Path) -> list[Control]:
     """Load controls.yaml into a validated list of Control objects.
 
     Raises CatalogError on anything that would make the catalog unsafe to
-    run against (missing fields, duplicate IDs) rather than letting a typo
-    silently drop a control from the assessment.
+    run against (missing fields, duplicate IDs, unknown platforms) rather
+    than letting a typo silently drop a control from the assessment. A
+    control quietly missing from an assessment is worse than a loud
+    failure: it looks like coverage that isn't there.
     """
 
     catalog_path = Path(path)
@@ -57,9 +60,29 @@ def load_catalog(path: str | Path) -> list[Control]:
                 family=entry["family"],
                 title=entry["title"],
                 description=entry["description"].strip(),
-                collector=entry["collector"],
-                remediation=entry.get("remediation", "").strip(),
+                platforms=_parse_platforms(control_id, entry["platforms"]),
             )
         )
 
     return controls
+
+
+def _parse_platforms(control_id: str, raw_platforms: object) -> dict[str, PlatformImplementation]:
+    if not isinstance(raw_platforms, dict):
+        raise CatalogError(f"{control_id}: 'platforms' must be a mapping of platform name to implementation")
+
+    implementations: dict[str, PlatformImplementation] = {}
+    for platform, spec in raw_platforms.items():
+        if platform not in SUPPORTED_PLATFORMS:
+            raise CatalogError(
+                f"{control_id}: unknown platform {platform!r}; expected one of {', '.join(SUPPORTED_PLATFORMS)}"
+            )
+        if not isinstance(spec, dict) or not spec.get("collector"):
+            raise CatalogError(f"{control_id}: platform {platform!r} is missing a 'collector' entry")
+
+        implementations[platform] = PlatformImplementation(
+            collector=spec["collector"],
+            remediation=(spec.get("remediation") or "").strip(),
+        )
+
+    return implementations

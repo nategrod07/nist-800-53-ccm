@@ -4,15 +4,10 @@ This is the one piece of business logic worth unit testing in isolation:
 how a control's overall status rolls up from its individual objectives.
 """
 
-from ccm.models import AssessmentObjective, Control, ControlResult, ControlStatus, ObjectiveStatus
+from ccm.models import AssessmentObjective, ControlResult, ControlStatus, ObjectiveStatus
+from tests.fakes import make_control
 
-_CONTROL = Control(
-    id="TEST-1",
-    family="TEST",
-    title="Test Control",
-    description="A control used only in tests.",
-    collector="tests.does_not_matter.unused",
-)
+_CONTROL = make_control(id_="TEST-1", family="TEST")
 
 
 def _objective(status: ObjectiveStatus) -> AssessmentObjective:

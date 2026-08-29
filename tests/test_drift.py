@@ -14,10 +14,11 @@ from ccm.models import (
     ObjectiveStatus,
     RunMetadata,
 )
+from tests.fakes import make_control
 
 
 def _control(id_: str, family: str = "AC", title: str = "Test Title") -> Control:
-    return Control(id=id_, family=family, title=title, description="A test control.", collector="tests.x.y")
+    return make_control(id_=id_, family=family, title=title)
 
 
 def _result(control: Control, status: ObjectiveStatus) -> ControlResult:

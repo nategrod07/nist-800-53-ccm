@@ -6,7 +6,8 @@ Covers: AC-2 (Account Management), AC-6 (Least Privilege), AC-7
 
 from __future__ import annotations
 
-from ccm.collectors._common import get_account_policies_text, extract_policy_int, not_collected
+from ccm.collectors._common import not_collected
+from ccm.collectors.macos._pwpolicy import extract_policy_int, get_account_policies_text
 from ccm.models import AssessmentObjective, ObjectiveStatus
 from ccm.transport import Transport
 

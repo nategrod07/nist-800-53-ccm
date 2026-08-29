@@ -7,6 +7,7 @@ to verify restrict_to_owner() *calls* chown correctly, not to actually
 change file ownership in the test environment.
 """
 
+import json
 import stat
 from datetime import datetime, timezone
 from unittest.mock import patch
@@ -14,18 +15,23 @@ from unittest.mock import patch
 from ccm.models import (
     AssessmentObjective,
     AssessmentRun,
-    Control,
     ControlResult,
     ObjectiveStatus,
     RunMetadata,
 )
 from ccm.persistence import load_run, restrict_to_owner, save_run
+from tests.fakes import make_control
 
 
 def _sample_run() -> AssessmentRun:
-    control = Control(id="T-1", family="T", title="Test", description="d", collector="tests.x.y")
+    control = make_control(id_="T-1", remediation="platform-specific fix")
     objective = AssessmentObjective(description="obj", status=ObjectiveStatus.PASS, evidence="ev")
-    result = ControlResult(control=control, objectives=[objective], collected_at=datetime.now(timezone.utc))
+    result = ControlResult(
+        control=control,
+        objectives=[objective],
+        collected_at=datetime.now(timezone.utc),
+        remediation="platform-specific fix",
+    )
     metadata = RunMetadata(
         generated_at=datetime.now(timezone.utc), hostname="test-host", os_version="macOS 0.0", ran_as_root=False
     )
@@ -42,6 +48,35 @@ def test_save_and_load_round_trip(tmp_path):
     assert loaded.metadata.hostname == "test-host"
     assert loaded.results[0].control.id == "T-1"
     assert loaded.results[0].objectives[0].status == ObjectiveStatus.PASS
+
+
+def test_load_run_reads_evidence_saved_before_multi_target_support(tmp_path):
+    """Assessments saved by an earlier version must stay loadable.
+
+    Evidence is meant to be durable. A run recorded months ago should not
+    become unreadable because the tool later learned to assess more than
+    one machine.
+    """
+
+    legacy = {
+        "metadata": {
+            "generated_at": "2026-01-01T12:00:00+00:00",
+            "hostname": "old-macbook.local",
+            "os_version": "macOS 26.3",
+            "ran_as_root": False,
+        },
+        "results": [],
+    }
+    path = tmp_path / "assessment-legacy.json"
+    path.write_text(json.dumps(legacy))
+
+    run = load_run(path)
+
+    assert run.metadata.hostname == "old-macbook.local"
+    # Older runs were always local, which is what these defaults describe.
+    assert run.metadata.target_name == "localhost"
+    assert run.metadata.platform == "macos"
+    assert run.metadata.transport == "local"
 
 
 def test_save_run_restricts_file_to_owner_only(tmp_path):

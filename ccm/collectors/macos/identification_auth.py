@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from ccm.collectors._common import extract_policy_int, get_account_policies_text
+from ccm.collectors.macos._pwpolicy import extract_policy_int, get_account_policies_text
 from ccm.models import AssessmentObjective, ObjectiveStatus
 from ccm.transport import Transport
 

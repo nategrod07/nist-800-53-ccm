@@ -1,16 +1,27 @@
-# NIST SP 800-53 Rev. 5 control catalog. Scoped subset for this project.
+# NIST SP 800-53 Rev. 5 control catalog: scoped subset for this project.
 #
 # This is NOT the full catalog. It's ~16 controls picked from five families
 # (AC, AU, CM, IA, SC) because each one maps to something concretely
-# checkable on a standalone macOS host. `description` is a plain-English
-# restatement of what the control requires, written for this project rather
-# than quoted from the standard verbatim. Cross-reference the actual NIST
-# SP 800-53 text before using this catalog for a real audit.
+# checkable on a real host. `description` is a plain-English restatement of
+# what the control requires, written for this project rather than quoted
+# from the standard verbatim. Cross-reference the actual NIST SP 800-53
+# text before using this catalog for a real audit.
+#
+# Structure mirrors how these controls actually work. `description` is
+# platform-independent, because that's what NIST specifies: "limit failed
+# login attempts" is true of every system. The `platforms` block holds the
+# per-platform implementations of that requirement, since only the evidence
+# differs (pwpolicy on macOS, pam_faillock on Linux). Remediation lives
+# per-platform for the same reason.
 #
 # `collector` is a dotted "module.function" path resolved at run time by
-# ccm/engine.py. Each collector function returns one or more
-# AssessmentObjective results (see ccm/models.py) that roll up into the
-# control's overall PASS/PARTIAL/FAIL/NOT_COLLECTED status.
+# ccm/engine.py. Each collector returns one or more AssessmentObjective
+# results (see ccm/models.py) that roll up into the control's overall
+# PASS/PARTIAL/FAIL/NOT_COLLECTED status.
+#
+# A platform missing from a control's `platforms` block means that control
+# is in scope but not yet automatable there. The engine reports it as
+# NOT_COLLECTED rather than skipping it, so partial coverage stays visible.
 
 controls:
   - id: AC-2
@@ -20,12 +31,14 @@ controls:
       Accounts on the system should be known, individually owned, and
       actively managed. There should be no enabled guest/anonymous account
       and no account configured to log in automatically without a password.
-    collector: ccm.collectors.access_control.check_ac2
-    remediation: >
-      Disable the Guest account (System Settings > Users & Groups, or
-      `sudo sysadminctl -guestAccount off`) and remove any automatic-login
-      user (System Settings > Users & Groups > Login Options > Automatic
-      login: Off).
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac2
+        remediation: >
+          Disable the Guest account (System Settings > Users & Groups, or
+          `sudo sysadminctl -guestAccount off`) and remove any
+          automatic-login user (System Settings > Users & Groups > Login
+          Options > Automatic login: Off).
 
   - id: AC-6
     family: AC
@@ -34,11 +47,13 @@ controls:
       Administrative (root-equivalent) access should be limited to the
       small number of accounts that actually need it. A system where most
       or all accounts are admins has no meaningful privilege boundary.
-    collector: ccm.collectors.access_control.check_ac6
-    remediation: >
-      Review membership of the `admin` group (System Settings > Users &
-      Groups) and demote accounts that don't need administrative rights to
-      Standard.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac6
+        remediation: >
+          Review membership of the `admin` group (System Settings > Users &
+          Groups) and demote accounts that don't need administrative rights
+          to Standard.
 
   - id: AC-7
     family: AC
@@ -46,13 +61,15 @@ controls:
     description: >
       The system should limit consecutive failed login attempts before
       locking the account, to slow down password-guessing attacks.
-    collector: ccm.collectors.access_control.check_ac7
-    remediation: >
-      Set a maximum failed-attempts policy, e.g. via a configuration
-      profile (MDM) or `pwpolicy`, such as
-      `policyAttributeMaximumFailedAuthentications`. Consumer Macs outside
-      an MDM typically have no policy set by default. That's an expected
-      finding, not a collector bug.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac7
+        remediation: >
+          Set a maximum failed-attempts policy, e.g. via a configuration
+          profile (MDM) or `pwpolicy`, such as
+          `policyAttributeMaximumFailedAuthentications`. Consumer Macs
+          outside an MDM typically have no policy set by default. That's an
+          expected finding, not a collector bug.
 
   - id: AC-11
     family: AC
@@ -60,10 +77,12 @@ controls:
     description: >
       An idle session should lock and require a password to resume, so a
       walked-away, unlocked machine isn't an open door.
-    collector: ccm.collectors.access_control.check_ac11
-    remediation: >
-      System Settings > Lock Screen: require a password immediately after
-      the screen saver starts or the display sleeps.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac11
+        remediation: >
+          System Settings > Lock Screen: require a password immediately
+          after the screen saver starts or the display sleeps.
 
   - id: AC-17
     family: AC
@@ -71,12 +90,15 @@ controls:
     description: >
       Remote interactive access (SSH) should be off unless there's a
       documented business need for it, and should never be silently
-      enabled.
-    collector: ccm.collectors.access_control.check_ac17
-    remediation: >
-      Disable Remote Login (System Settings > General > Sharing > Remote
-      Login: Off, or `sudo systemsetup -setremotelogin off`) unless it's an
-      explicitly approved and documented exception.
+      enabled. Where it is enabled, it should not permit direct root login
+      or password-based authentication.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac17
+        remediation: >
+          Disable Remote Login (System Settings > General > Sharing >
+          Remote Login: Off, or `sudo systemsetup -setremotelogin off`)
+          unless it's an explicitly approved and documented exception.
 
   - id: AU-2
     family: AU
@@ -85,11 +107,13 @@ controls:
       The system should be actively recording security-relevant events
       (logins, authentication, privilege use) so that activity can be
       reconstructed after the fact.
-    collector: ccm.collectors.audit_accountability.check_au2
-    remediation: >
-      Confirm the built-in audit daemon (`auditd`) is loaded and that
-      `/etc/security/audit_control` has a non-empty `flags:` line covering
-      at least login/logout and authentication events.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.audit_accountability.check_au2
+        remediation: >
+          Confirm the built-in audit daemon (`auditd`) is loaded and that
+          `/etc/security/audit_control` has a non-empty `flags:` line
+          covering at least login/logout and authentication events.
 
   - id: AU-8
     family: AU
@@ -97,10 +121,12 @@ controls:
     description: >
       Log timestamps are only meaningful if the system clock is accurate.
       The system should synchronize its clock with a trusted time source.
-    collector: ccm.collectors.audit_accountability.check_au8
-    remediation: >
-      System Settings > General > Date & Time: enable "Set time and date
-      automatically", or `sudo systemsetup -setusingnetworktime on`.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.audit_accountability.check_au8
+        remediation: >
+          System Settings > General > Date & Time: enable "Set time and
+          date automatically", or `sudo systemsetup -setusingnetworktime on`.
 
   - id: AU-9
     family: AU
@@ -109,12 +135,14 @@ controls:
       Audit configuration and logs should not be modifiable by
       unprivileged users, since an attacker (or a mistake) could otherwise
       quietly disable or rewrite the record of what happened.
-    collector: ccm.collectors.audit_accountability.check_au9
-    remediation: >
-      Ensure `/etc/security/audit_control` and `/var/audit` remain
-      root-owned and are not group- or world-writable (default macOS
-      permissions already satisfy this; a fail here usually means someone
-      changed it).
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.audit_accountability.check_au9
+        remediation: >
+          Ensure `/etc/security/audit_control` and `/var/audit` remain
+          root-owned and are not group- or world-writable (default macOS
+          permissions already satisfy this; a fail here usually means
+          someone changed it).
 
   - id: CM-6
     family: CM
@@ -123,11 +151,13 @@ controls:
       The system should run with its security-relevant configuration
       baseline intact: core OS integrity protection enabled, and security
       updates applied automatically rather than left to chance.
-    collector: ccm.collectors.configuration_mgmt.check_cm6
-    remediation: >
-      Re-enable System Integrity Protection if disabled (`csrutil enable`,
-      from Recovery Mode), and turn on automatic updates in System
-      Settings > General > Software Update > Automatic Updates.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.configuration_mgmt.check_cm6
+        remediation: >
+          Re-enable System Integrity Protection if disabled (`csrutil
+          enable`, from Recovery Mode), and turn on automatic updates in
+          System Settings > General > Software Update > Automatic Updates.
 
   - id: CM-7
     family: CM
@@ -136,11 +166,14 @@ controls:
       The system should only expose the network services it actually
       needs. Unused sharing services and unexpected listening ports both
       widen the attack surface for no benefit.
-    collector: ccm.collectors.configuration_mgmt.check_cm7
-    remediation: >
-      Turn off unused services under System Settings > General > Sharing
-      (File Sharing, Screen Sharing, Remote Management), and investigate
-      any listening port not on the catalog's expected allow-list.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.configuration_mgmt.check_cm7
+        remediation: >
+          Turn off unused services under System Settings > General >
+          Sharing (File Sharing, Screen Sharing, Remote Management), and
+          investigate any listening port not on the catalog's expected
+          allow-list.
 
   - id: CM-7(5)
     family: CM
@@ -149,11 +182,13 @@ controls:
       The system should only execute software that comes from a
       recognized, trusted source, rather than running anything a user
       happens to download.
-    collector: ccm.collectors.configuration_mgmt.check_cm7_5
-    remediation: >
-      Re-enable Gatekeeper: `sudo spctl --master-enable`, and keep System
-      Settings > Privacy & Security > "Allow apps downloaded from" set to
-      App Store / identified developers.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.configuration_mgmt.check_cm7_5
+        remediation: >
+          Re-enable Gatekeeper: `sudo spctl --master-enable`, and keep
+          System Settings > Privacy & Security > "Allow apps downloaded
+          from" set to App Store / identified developers.
 
   - id: IA-2
     family: IA
@@ -162,11 +197,13 @@ controls:
       Every user of the system should be uniquely identifiable, with no
       shared or generic accounts standing in for multiple people, since
       that breaks accountability for who did what.
-    collector: ccm.collectors.identification_auth.check_ia2
-    remediation: >
-      Remove or rename any local account with a generic name (`admin`,
-      `test`, `shared`, `guest`, etc.) that multiple people actually use,
-      and issue individual accounts instead.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.identification_auth.check_ia2
+        remediation: >
+          Remove or rename any local account with a generic name (`admin`,
+          `test`, `shared`, `guest`, etc.) that multiple people actually
+          use, and issue individual accounts instead.
 
   - id: IA-5
     family: IA
@@ -175,11 +212,13 @@ controls:
       Passwords used to authenticate to the system should meet a minimum
       strength bar (length and complexity) so they resist guessing and
       offline cracking.
-    collector: ccm.collectors.identification_auth.check_ia5
-    remediation: >
-      Set a minimum password length/complexity policy via `pwpolicy` or an
-      MDM configuration profile. As with AC-7, an unmanaged consumer Mac
-      typically has no policy set out of the box.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.identification_auth.check_ia5
+        remediation: >
+          Set a minimum password length/complexity policy via `pwpolicy` or
+          an MDM configuration profile. As with AC-7, an unmanaged consumer
+          Mac typically has no policy set out of the box.
 
   - id: IA-11
     family: IA
@@ -188,13 +227,16 @@ controls:
       Sensitive actions (unlocking the session, elevating privilege)
       should require the user to re-prove their identity, ideally through
       more than one factor.
-    collector: ccm.collectors.identification_auth.check_ia11
-    remediation: >
-      Standalone macOS has no native multi-factor login. Enroll Touch ID
-      as a compensating factor where hardware supports it, and treat this
-      control as needing manual/organizational evidence (e.g. an MDM- or
-      directory-enforced MFA policy) rather than full automation. See the
-      README for why this control is scored differently from the others.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.identification_auth.check_ia11
+        remediation: >
+          Standalone macOS has no native multi-factor login. Enroll Touch
+          ID as a compensating factor where hardware supports it, and treat
+          this control as needing manual/organizational evidence (e.g. an
+          MDM- or directory-enforced MFA policy) rather than full
+          automation. See the README for why this control is scored
+          differently from the others.
 
   - id: SC-7
     family: SC
@@ -202,10 +244,12 @@ controls:
     description: >
       The system should control which network connections reach it,
       rather than leaving every port reachable by default.
-    collector: ccm.collectors.system_comm_protection.check_sc7
-    remediation: >
-      Enable the firewall and stealth mode: System Settings > Network >
-      Firewall > On, with Options > "Enable stealth mode" checked.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.system_comm_protection.check_sc7
+        remediation: >
+          Enable the firewall and stealth mode: System Settings > Network >
+          Firewall > On, with Options > "Enable stealth mode" checked.
 
   - id: SC-28
     family: SC
@@ -213,7 +257,9 @@ controls:
     description: >
       Data stored on the system's disk should be encrypted, so the loss or
       theft of the physical device doesn't expose its contents.
-    collector: ccm.collectors.system_comm_protection.check_sc28
-    remediation: >
-      Enable FileVault: System Settings > Privacy & Security > FileVault >
-      Turn On.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.system_comm_protection.check_sc28
+        remediation: >
+          Enable FileVault: System Settings > Privacy & Security >
+          FileVault > Turn On.

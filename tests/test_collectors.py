@@ -6,10 +6,10 @@ same result on any machine (and in CI), regardless of that machine's
 actual security configuration.
 """
 
-from ccm.collectors import access_control as ac
-from ccm.collectors import configuration_mgmt as cm
-from ccm.collectors import identification_auth as ia
-from ccm.collectors import system_comm_protection as sc
+from ccm.collectors.macos import access_control as ac
+from ccm.collectors.macos import configuration_mgmt as cm
+from ccm.collectors.macos import identification_auth as ia
+from ccm.collectors.macos import system_comm_protection as sc
 from ccm.models import ObjectiveStatus
 from tests.fakes import FakeTransport, result
 

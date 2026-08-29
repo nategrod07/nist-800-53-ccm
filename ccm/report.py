@@ -103,7 +103,7 @@ def render_poam(run: AssessmentRun) -> str:
                 continue
             item_number += 1
             poam_id = f"POAM-{item_number:03d}"
-            remediation = objective.remediation or result.control.remediation or "See control remediation guidance."
+            remediation = objective.remediation or result.remediation or "See control remediation guidance."
             lines.append(
                 "| "
                 + " | ".join(
@@ -209,6 +209,7 @@ def _status_or_placeholder(status: ControlStatus | None) -> str:
 def _metadata_lines(run: AssessmentRun) -> list[str]:
     return [
         f"**Generated:** {run.metadata.generated_at.strftime('%Y-%m-%d %H:%M UTC')}  ",
+        f"**Target:** {run.metadata.target_name} (reached via {run.metadata.transport})  ",
         f"**Host:** {run.metadata.hostname} ({run.metadata.os_version})  ",
         f"**Collected with elevated privileges:** {'yes' if run.metadata.ran_as_root else 'no'}",
     ]

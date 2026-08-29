@@ -40,20 +40,42 @@ class ControlStatus(str, Enum):
 
 
 @dataclass(frozen=True)
-class Control:
-    """A single catalog entry: what a control requires and how to check it.
+class PlatformImplementation:
+    """How one control is checked and fixed on one kind of system.
 
-    `collector` is a dotted path ("module.function") resolved at run time by
-    the assessment engine, so the catalog can add or re-map controls to new
-    collector functions without touching engine code.
+    `collector` is a dotted path ("module.function") resolved at run time
+    by the assessment engine, so the catalog can add or re-map collectors
+    without touching engine code. `remediation` lives here rather than on
+    the Control because fixing a finding is inherently platform-specific:
+    the same control is remediated in System Settings on macOS and in
+    /etc/ssh/sshd_config on Linux.
+    """
+
+    collector: str
+    remediation: str = ""
+
+
+@dataclass(frozen=True)
+class Control:
+    """A single catalog entry: what a control requires, on any platform.
+
+    The split here is the point of the whole design. `description` is the
+    platform-independent requirement, which is what NIST actually
+    specifies: "limit consecutive failed login attempts" is true of every
+    system. `platforms` holds the per-platform implementations of that
+    requirement. A platform absent from the map means the control is in
+    scope but not yet automatable there, which the engine reports as
+    NOT_COLLECTED rather than silently skipping.
     """
 
     id: str
     family: str
     title: str
     description: str
-    collector: str
-    remediation: str = ""
+    platforms: dict[str, PlatformImplementation]
+
+    def implementation_for(self, platform: str) -> PlatformImplementation | None:
+        return self.platforms.get(platform)
 
 
 @dataclass(frozen=True)
@@ -68,11 +90,17 @@ class AssessmentObjective:
 
 @dataclass(frozen=True)
 class ControlResult:
-    """The outcome of assessing one control, made up of its objectives."""
+    """The outcome of assessing one control, made up of its objectives.
+
+    `remediation` is the guidance for the platform this run actually
+    assessed, resolved by the engine. Carrying it here means the reporter
+    doesn't have to re-derive which platform's advice applies.
+    """
 
     control: Control
     objectives: list[AssessmentObjective]
     collected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    remediation: str = ""
 
     @property
     def status(self) -> ControlStatus:
@@ -91,12 +119,21 @@ class ControlResult:
 
 @dataclass(frozen=True)
 class RunMetadata:
-    """Context about the machine and moment an assessment ran, for the report."""
+    """Context about the machine and moment an assessment ran, for the report.
+
+    Once a run can target something other than this machine, "which host
+    was this?" stops being obvious and starts being evidence. `hostname`
+    and `os_version` describe the assessed target, not the machine ccm ran
+    on, and `transport` records how the evidence was reached.
+    """
 
     generated_at: datetime
     hostname: str
     os_version: str
     ran_as_root: bool
+    target_name: str = "localhost"
+    platform: str = "macos"
+    transport: str = "local"
 
 
 @dataclass(frozen=True)

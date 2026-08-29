@@ -1,9 +1,14 @@
 # NIST 800-53 Continuous Control Monitor (CCM)
 
-A continuous control monitor that assesses a macOS host against a scoped
-subset of NIST SP 800-53 Rev. 5 controls and produces audit-ready Markdown
+A continuous control monitor that assesses a host against a scoped subset
+of NIST SP 800-53 Rev. 5 controls and produces audit-ready Markdown
 evidence: an SSP-style control summary and an auto-generated POA&M for
 anything that isn't passing.
+
+Targets this machine by default, or a remote host over SSH. macOS
+collectors are complete; Linux collectors are in progress, so a Linux
+target currently reports its controls as NOT_COLLECTED rather than
+guessing at them (see [Platform coverage](#platform-coverage)).
 
 It's a hand-built, much smaller version of what tools like Vanta, Drata, or
 Hyperproof do commercially: real evidence collection against a real
@@ -21,25 +26,30 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
                                   │
                                   ▼
                     ccm.engine.AssessmentEngine
-                    (resolves each control's collector,
-                     runs it, catches failures safely)
+             (picks the collector matching the target's
+              platform, runs it, catches failures safely)
                                   │
                                   ▼
-                  ccm/collectors/*.py  (one module per
-                  control family, the only code that
-                  actually touches the system)
+            ccm/collectors/<platform>/*.py  (one module per
+            control family, the only code that knows what a
+            specific system's commands look like)
+                                  │
+                                  ▼
+                        ccm.transport.Transport
+              LocalTransport (subprocess) | SSHTransport (remote)
                                   │
                                   ▼
                     list[ControlResult]  (ccm.models)
                                   │
                                   ▼
                           ccm.persistence
-                (saves a timestamped JSON per run)
+              (saves a timestamped JSON per run, per target)
                                   │
                   ┌───────────────┴───────────────┐
                   ▼                                ▼
        ccm.report (this run alone)        ccm.drift.compare_runs
-     renders SSP + POA&M Markdown       (this run vs. the previous one)
+     renders SSP + POA&M Markdown      (this run vs. the previous one
+                                          for the same target)
                                                     │
                                                     ▼
                                     ccm.report.render_drift_report
@@ -47,13 +57,21 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
 
 - **`catalog/controls.yaml`**: the control catalog. Each entry has a NIST
   control ID, family, a plain-English description of what it requires, and
-  a dotted path to the Python function that checks it.
-- **`ccm/collectors/`**: one module per control family (`access_control.py`,
-  `audit_accountability.py`, `configuration_mgmt.py`, `identification_auth.py`,
-  `system_comm_protection.py`). Each collector shells out to a real macOS
-  tool (`fdesetup`, `pwpolicy`, `csrutil`, `dscl`, `socketfilterfw`, …) and
-  returns one or more **assessment objectives**: individual pieces of
-  evidence, not just one boolean per control.
+  a `platforms` block mapping each supported platform to the function that
+  checks it and the steps that fix it.
+- **`ccm/collectors/<platform>/`**: one module per control family
+  (`access_control.py`, `audit_accountability.py`, `configuration_mgmt.py`,
+  `identification_auth.py`, `system_comm_protection.py`), under the
+  platform package it belongs to. Each collector shells out to a real
+  system tool (`fdesetup`, `pwpolicy`, `csrutil`, `dscl`, `socketfilterfw`
+  on macOS) and returns one or more **assessment objectives**: individual
+  pieces of evidence, not just one boolean per control.
+- **`ccm/transport.py`**: how a collector's commands actually get executed,
+  locally or over SSH. Collectors don't know which, which is what lets the
+  same check run against any reachable host.
+- **`ccm/target.py`**: what's being assessed. Pairs a platform (which
+  collectors apply) with a transport (how to reach it), and probes the
+  target's own hostname and OS version so evidence names the right system.
 - **`ccm/engine.py`**: runs the catalog against the collectors. A single
   collector raising an exception is caught and recorded as unavailable
   evidence for that one control; it doesn't take down the rest of the run.
@@ -67,6 +85,38 @@ catalog/controls.yaml  →  ccm.catalog.load_catalog()
   package, not different views of the same file.
 - **`ccm/schedule.py`**: generates a launchd plist so `assess` runs on a
   cadence instead of whenever someone remembers to trigger it.
+
+### One control, many implementations
+
+NIST controls are platform-independent by nature. "Limit consecutive
+failed login attempts" is a true requirement for every system; only the
+evidence differs, `pwpolicy` on macOS, `pam_faillock` on Linux. The
+catalog mirrors that split directly:
+
+```yaml
+  - id: AC-7
+    description: >
+      The system should limit consecutive failed login attempts before
+      locking the account, to slow down password-guessing attacks.
+    platforms:
+      macos:
+        collector: ccm.collectors.macos.access_control.check_ac7
+        remediation: Set a policy via pwpolicy or an MDM profile.
+      linux:
+        collector: ccm.collectors.linux.access_control.check_ac7
+        remediation: Configure pam_faillock in /etc/security/faillock.conf.
+```
+
+`description` is the requirement. `platforms` holds the implementations,
+including remediation, since fixing a finding is inherently
+platform-specific. Adding a new platform means writing collectors and
+adding a key; it doesn't mean touching the engine, the reports, or the
+drift logic.
+
+A platform that's absent from a control's `platforms` block is reported
+as NOT_COLLECTED, never skipped. Partial coverage across a mixed fleet is
+a normal state of affairs, and it should be visible in the evidence
+rather than looking like a clean run.
 
 ### Why controls have multiple objectives instead of one pass/fail
 
@@ -144,6 +194,20 @@ concretely checkable on a standalone Mac:
 Full plain-English requirements and remediation guidance for each control
 are in [`catalog/controls.yaml`](catalog/controls.yaml).
 
+### Platform coverage
+
+| Platform | Status |
+|---|---|
+| macOS | All 16 controls implemented |
+| Linux | Architecture supported, collectors not yet written |
+
+Pointing ccm at a Linux host works today and produces a valid assessment;
+every control simply reports NOT_COLLECTED with "No collector is
+implemented for platform 'linux'." That's the intended behavior for a
+target the tool can reach but can't yet evidence, and it's the same
+mechanism that will report honestly on controls like AC-11 (session lock)
+that have no meaningful equivalent on a headless server.
+
 ## Setup
 
 Requires macOS and Python 3.9+.
@@ -184,16 +248,37 @@ resets `PATH` and won't otherwise find it:
 sudo .venv/bin/ccm assess
 ```
 
+Assess a remote host instead of this machine:
+
+```bash
+ccm assess --ssh youruser@10.0.0.42
+```
+
+The platform is detected automatically via `uname -s`; pass `--platform`
+to override it. Authentication is key-based only: ccm runs ssh with
+`BatchMode=yes`, so it fails fast rather than prompting, and never sees or
+handles a password. That also means an unknown host key is a hard failure
+rather than a trust-on-first-use prompt, so connect once manually with
+`ssh youruser@10.0.0.42` and verify the fingerprint before pointing ccm
+at a new host.
+
+Give a target a stable name so its history groups correctly across runs:
+
+```bash
+ccm assess --ssh youruser@10.0.0.42 --target-name web-01
+```
+
 Compare the two most recent saved assessments to see what changed:
 
 ```bash
 ccm history
 ```
 
-This needs at least two saved assessment JSON files in `output/` to have
-anything to compare, and says so plainly rather than erroring if it
-doesn't. Run `ccm assess` again after some time has passed, or after
-fixing something a prior run flagged, to build up history worth diffing.
+Drift is scoped per target, since diffing one machine against a different
+one would report every control as changed and mean nothing. With several
+targets saved, pass `--target-name` to pick one. This needs at least two
+saved assessments of that target to have anything to compare, and says so
+plainly rather than erroring if it doesn't.
 
 Generate a schedule so that history builds itself:
 
@@ -262,8 +347,11 @@ specifically verifies that a collector raising an exception degrades to a
 
 ## Limitations
 
-- **One host, ~16 controls.** This is a scoped demonstration, not the
-  full NIST SP 800-53 catalog and not a multi-system environment.
+- **~16 controls.** This is a scoped demonstration, not the full NIST SP
+  800-53 catalog.
+- **Linux collectors aren't written yet.** The architecture supports Linux
+  targets and the tool will assess one honestly, but every control comes
+  back NOT_COLLECTED until the collectors land.
 - **Heuristics, not policy.** Some checks (e.g. `AC-6`'s admin-count
   threshold, `CM-7`'s port allow-list, `IA-2`'s generic-name list) encode
   a reasonable default, not your organization's actual policy. Tune the
@@ -278,9 +366,11 @@ specifically verifies that a collector raising an exception degrades to a
 
 ## Possible next steps
 
+- Linux collectors, to fill in the platform the architecture already
+  supports.
 - A `ccm dashboard` command summarizing pass/fail by family in the terminal.
-- A second target (e.g. a Linux host over SSH) to prove the catalog/collector
-  split generalizes beyond macOS.
+- A fleet view: assess several targets in one run and report coverage
+  across all of them.
 - Alerting (Slack, email) when `ccm history` finds a regression, instead
   of requiring someone to read the drift report.
 

@@ -21,6 +21,7 @@ from ccm.models import (
     Control,
     ControlResult,
     ObjectiveStatus,
+    PlatformImplementation,
     RunMetadata,
 )
 
@@ -55,6 +56,9 @@ def save_run(run: AssessmentRun, path: str | Path) -> None:
             "hostname": run.metadata.hostname,
             "os_version": run.metadata.os_version,
             "ran_as_root": run.metadata.ran_as_root,
+            "target_name": run.metadata.target_name,
+            "platform": run.metadata.platform,
+            "transport": run.metadata.transport,
         },
         "results": [_result_to_dict(result) for result in run.results],
     }
@@ -65,11 +69,18 @@ def save_run(run: AssessmentRun, path: str | Path) -> None:
 
 def load_run(path: str | Path) -> AssessmentRun:
     payload = json.loads(Path(path).read_text())
+    raw_metadata = payload["metadata"]
+    # Target fields are read with defaults so evidence saved before
+    # multi-target support stays loadable. Old assessments were always
+    # local runs, which is exactly what these defaults describe.
     metadata = RunMetadata(
-        generated_at=datetime.fromisoformat(payload["metadata"]["generated_at"]),
-        hostname=payload["metadata"]["hostname"],
-        os_version=payload["metadata"]["os_version"],
-        ran_as_root=payload["metadata"]["ran_as_root"],
+        generated_at=datetime.fromisoformat(raw_metadata["generated_at"]),
+        hostname=raw_metadata["hostname"],
+        os_version=raw_metadata["os_version"],
+        ran_as_root=raw_metadata["ran_as_root"],
+        target_name=raw_metadata.get("target_name", "localhost"),
+        platform=raw_metadata.get("platform", "macos"),
+        transport=raw_metadata.get("transport", "local"),
     )
     results = [_result_from_dict(entry) for entry in payload["results"]]
     return AssessmentRun(metadata=metadata, results=results)
@@ -88,11 +99,18 @@ def _result_to_dict(result: ControlResult) -> dict:
             for objective in result.objectives
         ],
         "collected_at": result.collected_at.isoformat(),
+        "remediation": result.remediation,
     }
 
 
 def _result_from_dict(entry: dict) -> ControlResult:
-    control = Control(**entry["control"])
+    control_data = dict(entry["control"])
+    platforms = {
+        platform: PlatformImplementation(**spec)
+        for platform, spec in (control_data.pop("platforms", None) or {}).items()
+    }
+    control = Control(**control_data, platforms=platforms)
+
     objectives = [
         AssessmentObjective(
             description=objective["description"],
@@ -106,4 +124,5 @@ def _result_from_dict(entry: dict) -> ControlResult:
         control=control,
         objectives=objectives,
         collected_at=datetime.fromisoformat(entry["collected_at"]),
+        remediation=entry.get("remediation", ""),
     )

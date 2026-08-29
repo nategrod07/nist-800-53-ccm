@@ -12,12 +12,12 @@ from ccm.models import (
     RunMetadata,
 )
 from ccm.report import _escape_pipe, render_drift_report, render_poam, render_ssp_report
+from ccm.target import MACOS
+from tests.fakes import make_control
 
 
 def _control(id_: str, family: str, title: str = "Test Title", remediation: str = "") -> Control:
-    return Control(
-        id=id_, family=family, title=title, description="A test control.", collector="tests.x.y", remediation=remediation
-    )
+    return make_control(id_=id_, family=family, title=title, remediation=remediation)
 
 
 def _objective(status: ObjectiveStatus, description: str = "obj", evidence: str = "ev", remediation: str = "") -> AssessmentObjective:
@@ -25,7 +25,15 @@ def _objective(status: ObjectiveStatus, description: str = "obj", evidence: str 
 
 
 def _result(control: Control, *objectives: AssessmentObjective) -> ControlResult:
-    return ControlResult(control=control, objectives=list(objectives), collected_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    # The engine resolves platform-specific remediation onto the result;
+    # these tests stand in for that with the control's macOS entry.
+    implementation = control.implementation_for(MACOS)
+    return ControlResult(
+        control=control,
+        objectives=list(objectives),
+        collected_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        remediation=implementation.remediation if implementation else "",
+    )
 
 
 def _run(results: list, ran_as_root: bool = False) -> AssessmentRun:
