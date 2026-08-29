@@ -33,6 +33,7 @@ from ccm.models import AssessmentRun, ControlStatus, RunMetadata
 from ccm.persistence import load_run, restrict_to_owner, save_run
 from ccm.report import render_drift_report, render_poam, render_ssp_report
 from ccm.schedule import DEFAULT_LABEL, build_launchd_plist
+from ccm.transport import LocalTransport
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent.parent / "catalog" / "controls.yaml"
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
@@ -224,7 +225,7 @@ def _collect(catalog_path: Path) -> AssessmentRun:
         print(f"error loading catalog: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
-    engine = AssessmentEngine(controls)
+    engine = AssessmentEngine(controls, LocalTransport())
     results = engine.run()
     metadata = RunMetadata(
         generated_at=datetime.now(timezone.utc),

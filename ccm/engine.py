@@ -13,17 +13,24 @@ import logging
 from typing import Callable
 
 from ccm.models import AssessmentObjective, Control, ControlResult, ObjectiveStatus
+from ccm.transport import Transport
 
 logger = logging.getLogger(__name__)
 
-CollectorFn = Callable[[], "list[AssessmentObjective]"]
+CollectorFn = Callable[[Transport], "list[AssessmentObjective]"]
 
 
 class AssessmentEngine:
-    """Executes every control in a catalog and collects its results."""
+    """Executes every control in a catalog and collects its results.
 
-    def __init__(self, controls: list[Control]) -> None:
+    The engine owns the transport and hands it to each collector, so the
+    same catalog can be assessed against this machine or a remote host
+    without any collector knowing the difference.
+    """
+
+    def __init__(self, controls: list[Control], transport: Transport) -> None:
         self._controls = controls
+        self._transport = transport
 
     def run(self) -> list[ControlResult]:
         return [self._run_one(control) for control in self._controls]
@@ -35,7 +42,7 @@ class AssessmentEngine:
             return ControlResult(control=control, objectives=[_collector_error_objective(exc)])
 
         try:
-            objectives = collector()
+            objectives = collector(self._transport)
         except Exception as exc:
             # A single collector raising an exception (an unexpected command
             # result, a parsing edge case) shouldn't take down the whole

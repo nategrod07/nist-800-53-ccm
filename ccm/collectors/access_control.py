@@ -7,19 +7,19 @@ Covers: AC-2 (Account Management), AC-6 (Least Privilege), AC-7
 from __future__ import annotations
 
 from ccm.collectors._common import get_account_policies_text, extract_policy_int, not_collected
-from ccm.collectors._shell import run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import Transport
 
 ADMIN_GROUP_THRESHOLD = 5
 SESSION_LOCK_DELAY_THRESHOLD_SECONDS = 300
 
 
-def check_ac2() -> list[AssessmentObjective]:
+def check_ac2(transport: Transport) -> list[AssessmentObjective]:
     """Guest account disabled, and no user configured for automatic login."""
 
     objectives = []
 
-    guest = run_command(["defaults", "read", "/Library/Preferences/com.apple.loginwindow", "GuestEnabled"])
+    guest = transport.run(["defaults", "read", "/Library/Preferences/com.apple.loginwindow", "GuestEnabled"])
     if not guest.ran:
         objectives.append(not_collected("The Guest account is disabled", guest))
     elif guest.returncode != 0:
@@ -41,7 +41,7 @@ def check_ac2() -> list[AssessmentObjective]:
             )
         )
 
-    autologin = run_command(["defaults", "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"])
+    autologin = transport.run(["defaults", "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"])
     if not autologin.ran:
         objectives.append(not_collected("No account is configured for automatic login", autologin))
     elif autologin.returncode != 0:
@@ -64,10 +64,10 @@ def check_ac2() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_ac6() -> list[AssessmentObjective]:
+def check_ac6(transport: Transport) -> list[AssessmentObjective]:
     """Administrator (root-equivalent) group membership stays small."""
 
-    result = run_command(["dscl", ".", "-read", "/Groups/admin", "GroupMembership"])
+    result = transport.run(["dscl", ".", "-read", "/Groups/admin", "GroupMembership"])
     if not result.ok:
         return [not_collected(f"The admin group has no more than {ADMIN_GROUP_THRESHOLD} members", result)]
 
@@ -84,10 +84,10 @@ def check_ac6() -> list[AssessmentObjective]:
     ]
 
 
-def check_ac7() -> list[AssessmentObjective]:
+def check_ac7(transport: Transport) -> list[AssessmentObjective]:
     """A maximum-failed-attempts lockout policy is configured."""
 
-    result = get_account_policies_text()
+    result = get_account_policies_text(transport)
     if not result.ran or result.permission_denied:
         return [not_collected("A maximum failed-login-attempts policy is configured", result)]
 
@@ -114,12 +114,12 @@ def check_ac7() -> list[AssessmentObjective]:
     ]
 
 
-def check_ac11() -> list[AssessmentObjective]:
+def check_ac11(transport: Transport) -> list[AssessmentObjective]:
     """The screen locks and requires a password promptly when idle."""
 
     objectives = []
 
-    ask = run_command(["defaults", "-currentHost", "read", "com.apple.screensaver", "askForPassword"])
+    ask = transport.run(["defaults", "-currentHost", "read", "com.apple.screensaver", "askForPassword"])
     if not ask.ran:
         objectives.append(not_collected("Resuming the session requires a password", ask))
     elif ask.returncode != 0:
@@ -141,7 +141,7 @@ def check_ac11() -> list[AssessmentObjective]:
         )
 
     label = f"The password prompt delay is {SESSION_LOCK_DELAY_THRESHOLD_SECONDS}s or less"
-    delay = run_command(["defaults", "-currentHost", "read", "com.apple.screensaver", "askForPasswordDelay"])
+    delay = transport.run(["defaults", "-currentHost", "read", "com.apple.screensaver", "askForPasswordDelay"])
     if not delay.ran:
         objectives.append(not_collected(label, delay))
     elif delay.returncode != 0:
@@ -169,11 +169,11 @@ def check_ac11() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_ac17() -> list[AssessmentObjective]:
+def check_ac17(transport: Transport) -> list[AssessmentObjective]:
     """Remote Login (SSH) is off unless explicitly justified."""
 
     description = "Remote Login (SSH) is off, or explicitly justified if on"
-    result = run_command(["systemsetup", "-getremotelogin"])
+    result = transport.run(["systemsetup", "-getremotelogin"])
     if not result.ran or result.permission_denied:
         return [
             not_collected(

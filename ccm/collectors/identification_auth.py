@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 
 from ccm.collectors._common import extract_policy_int, get_account_policies_text
-from ccm.collectors._shell import run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import Transport
 
 # Names that suggest an account is generic/shared rather than owned by one
 # person. Not exhaustive: tune this list for your environment.
@@ -24,11 +24,11 @@ HUMAN_ACCOUNT_UID_FLOOR = 500
 RECOMMENDED_MIN_PASSWORD_LENGTH = 8
 
 
-def check_ia2() -> list[AssessmentObjective]:
+def check_ia2(transport: Transport) -> list[AssessmentObjective]:
     """Every local human account has a unique, non-generic name."""
 
     description = "No generic/shared account names are in use"
-    result = run_command(["dscl", ".", "-list", "/Users", "UniqueID"])
+    result = transport.run(["dscl", ".", "-list", "/Users", "UniqueID"])
     if not result.ran:
         return [
             AssessmentObjective(
@@ -61,11 +61,11 @@ def check_ia2() -> list[AssessmentObjective]:
     ]
 
 
-def check_ia5() -> list[AssessmentObjective]:
+def check_ia5(transport: Transport) -> list[AssessmentObjective]:
     """A minimum password length policy is configured and strong enough."""
 
     description = "A minimum password length policy is configured"
-    result = get_account_policies_text()
+    result = get_account_policies_text(transport)
     if not result.ran or result.permission_denied:
         return [
             AssessmentObjective(
@@ -97,7 +97,7 @@ def check_ia5() -> list[AssessmentObjective]:
     ]
 
 
-def check_ia11() -> list[AssessmentObjective]:
+def check_ia11(transport: Transport) -> list[AssessmentObjective]:
     """Re-authentication uses a second factor where the host can prove it.
 
     This control can never show a clean PASS from automation alone: the
@@ -111,7 +111,7 @@ def check_ia11() -> list[AssessmentObjective]:
 
     # `bioutil -r` exits 1 even on success on some macOS versions, so
     # presence of output (not returncode) is what matters here.
-    biometric = run_command(["bioutil", "-r"])
+    biometric = transport.run(["bioutil", "-r"])
     if not biometric.ran:
         objectives.append(
             AssessmentObjective(

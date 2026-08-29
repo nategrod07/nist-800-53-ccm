@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import re
 
-from ccm.collectors._shell import CommandResult, run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import CommandResult, Transport
 
 
 def not_collected(description: str, result: CommandResult, remediation: str = "") -> AssessmentObjective:
@@ -36,7 +36,7 @@ def not_collected(description: str, result: CommandResult, remediation: str = ""
     )
 
 
-def get_account_policies_text() -> CommandResult:
+def get_account_policies_text(transport: Transport) -> CommandResult:
     """Fetch the system's global account password policy via pwpolicy.
 
     On a Mac with no MDM-issued policy, which is the common case for a
@@ -45,7 +45,7 @@ def get_account_policies_text() -> CommandResult:
     absent" as an actual FAIL, not a collection failure.
     """
 
-    return run_command(["pwpolicy", "-getaccountpolicies"])
+    return transport.run(["pwpolicy", "-getaccountpolicies"])
 
 
 def extract_policy_int(policy_text: str, key: str) -> int | None:

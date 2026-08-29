@@ -6,18 +6,18 @@ Covers: SC-7 (Boundary Protection), SC-28 (Protection of Information at Rest).
 from __future__ import annotations
 
 from ccm.collectors._common import not_collected
-from ccm.collectors._shell import run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import Transport
 
 APPLICATION_FIREWALL_BIN = "/usr/libexec/ApplicationFirewall/socketfilterfw"
 
 
-def check_sc7() -> list[AssessmentObjective]:
+def check_sc7(transport: Transport) -> list[AssessmentObjective]:
     """The application firewall is on, in stealth mode."""
 
     objectives = []
 
-    state = run_command([APPLICATION_FIREWALL_BIN, "--getglobalstate"])
+    state = transport.run([APPLICATION_FIREWALL_BIN, "--getglobalstate"])
     if not state.ran:
         objectives.append(not_collected("The application firewall is enabled", state))
     else:
@@ -30,7 +30,7 @@ def check_sc7() -> list[AssessmentObjective]:
             )
         )
 
-    stealth = run_command([APPLICATION_FIREWALL_BIN, "--getstealthmode"])
+    stealth = transport.run([APPLICATION_FIREWALL_BIN, "--getstealthmode"])
     if not stealth.ran:
         objectives.append(not_collected("Stealth mode is enabled", stealth))
     else:
@@ -51,10 +51,10 @@ def check_sc7() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_sc28() -> list[AssessmentObjective]:
+def check_sc28(transport: Transport) -> list[AssessmentObjective]:
     """FileVault full-disk encryption is on."""
 
-    result = run_command(["fdesetup", "status"])
+    result = transport.run(["fdesetup", "status"])
     if not result.ran:
         return [not_collected("FileVault full-disk encryption is enabled", result)]
 

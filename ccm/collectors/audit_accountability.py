@@ -10,18 +10,18 @@ import stat
 from pathlib import Path
 
 from ccm.collectors._common import not_collected
-from ccm.collectors._shell import run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import Transport
 
 AUDIT_CONTROL_PATH = Path("/etc/security/audit_control")
 
 
-def check_au2() -> list[AssessmentObjective]:
+def check_au2(transport: Transport) -> list[AssessmentObjective]:
     """The audit daemon is running and configured to capture logon events."""
 
     objectives = []
 
-    running = run_command(["launchctl", "list", "com.apple.auditd"])
+    running = transport.run(["launchctl", "list", "com.apple.auditd"])
     if running.ok:
         objectives.append(
             AssessmentObjective(
@@ -72,11 +72,11 @@ def check_au2() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_au8() -> list[AssessmentObjective]:
+def check_au8(transport: Transport) -> list[AssessmentObjective]:
     """The system clock is synchronized with a network time source."""
 
     description = "The system clock is synchronized with a network time source"
-    result = run_command(["systemsetup", "-getusingnetworktime"])
+    result = transport.run(["systemsetup", "-getusingnetworktime"])
     if not result.ran or result.permission_denied:
         return [
             not_collected(
@@ -97,7 +97,7 @@ def check_au8() -> list[AssessmentObjective]:
     ]
 
 
-def check_au9() -> list[AssessmentObjective]:
+def check_au9(transport: Transport) -> list[AssessmentObjective]:
     """Audit configuration is root-owned and not group/world-writable."""
 
     description = "Audit configuration is not writable by unprivileged users"

@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 
 from ccm.collectors._common import not_collected
-from ccm.collectors._shell import run_command
 from ccm.models import AssessmentObjective, ObjectiveStatus
+from ccm.transport import Transport
 
 SOFTWARE_UPDATE_DOMAIN = "/Library/Preferences/com.apple.SoftwareUpdate"
 
@@ -33,12 +33,12 @@ EXPECTED_PORT_ALLOWLIST: set[int] = {
 _LISTEN_PORT_RE = re.compile(r":(\d+)\s*(?:\(LISTEN\))?\s*$")
 
 
-def check_cm6() -> list[AssessmentObjective]:
+def check_cm6(transport: Transport) -> list[AssessmentObjective]:
     """Core OS integrity protection is on, and updates apply automatically."""
 
     objectives = []
 
-    sip = run_command(["csrutil", "status"])
+    sip = transport.run(["csrutil", "status"])
     if not sip.ran:
         objectives.append(not_collected("System Integrity Protection (SIP) is enabled", sip))
     else:
@@ -51,8 +51,8 @@ def check_cm6() -> list[AssessmentObjective]:
             )
         )
 
-    auto_check = run_command(["defaults", "read", SOFTWARE_UPDATE_DOMAIN, "AutomaticCheckEnabled"])
-    auto_install = run_command(["defaults", "read", SOFTWARE_UPDATE_DOMAIN, "CriticalUpdateInstall"])
+    auto_check = transport.run(["defaults", "read", SOFTWARE_UPDATE_DOMAIN, "AutomaticCheckEnabled"])
+    auto_install = transport.run(["defaults", "read", SOFTWARE_UPDATE_DOMAIN, "CriticalUpdateInstall"])
     label = "Automatic security updates are enabled"
 
     if not auto_check.ran or not auto_install.ran:
@@ -79,7 +79,7 @@ def check_cm6() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_cm7() -> list[AssessmentObjective]:
+def check_cm7(transport: Transport) -> list[AssessmentObjective]:
     """Unused sharing services are off, and no unexpected ports are open."""
 
     objectives = []
@@ -87,7 +87,7 @@ def check_cm7() -> list[AssessmentObjective]:
     findings = []
     ambiguous = False
     for label, name in SHARING_SERVICES.items():
-        result = run_command(["launchctl", "print", f"system/{label}"])
+        result = transport.run(["launchctl", "print", f"system/{label}"])
         combined_output = f"{result.stdout}\n{result.stderr}".lower()
         if result.ran and "could not find service" in combined_output:
             findings.append(f"{name}: disabled")
@@ -117,7 +117,7 @@ def check_cm7() -> list[AssessmentObjective]:
         )
 
     ports_description = "No listening TCP ports outside the expected allow-list"
-    ports = run_command(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"])
+    ports = transport.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"])
     if not ports.ran:
         objectives.append(not_collected(ports_description, ports))
     else:
@@ -137,10 +137,10 @@ def check_cm7() -> list[AssessmentObjective]:
     return objectives
 
 
-def check_cm7_5() -> list[AssessmentObjective]:
+def check_cm7_5(transport: Transport) -> list[AssessmentObjective]:
     """Gatekeeper enforces that only trusted software runs."""
 
-    result = run_command(["spctl", "--status"])
+    result = transport.run(["spctl", "--status"])
     if not result.ran:
         return [not_collected("Gatekeeper (code-signing enforcement) is enabled", result)]
 
